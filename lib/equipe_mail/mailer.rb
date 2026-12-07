@@ -1,11 +1,8 @@
 module EquipeMail
-  # For ApplicationMailer: unreadable addresses are dropped, deliver_later tries again,
-  # and `with(tracked_by: record)` gives the record the id its mail went out with.
   module Mailer
     extend ActiveSupport::Concern
 
-    ADDRESS_FIELDS = %i[to cc bcc reply_to].freeze
-    OPTIONAL_FIELDS = ADDRESS_FIELDS - %i[to]
+    ADDRESS_FIELDS = %i[to cc bcc reply_to].flat_map { [ it, it.to_s ] }.freeze
 
     included do
       self.delivery_job = EquipeMail::DeliveryJob
@@ -14,12 +11,11 @@ module EquipeMail
     end
 
     def mail(headers = {}, &)
-      given = headers.slice(*ADDRESS_FIELDS).compact
-      readable = given.transform_values { Addresses.valid(it) }
-      dropped = given.values.flat_map { Array.wrap(it) }.join(', ') if readable.values.flatten.size < given.values.flatten.size
-      logger&.warn("equipe-mail: kept #{readable.values.flatten.join(', ').presence || 'nothing'} of #{dropped}") if dropped
+      given = headers.slice(*ADDRESS_FIELDS)
+      unreadable = given.values.flat_map { Addresses.unreadable(it) }
+      logger&.warn("equipe-mail: left out #{unreadable.join(', ')}") if unreadable.any?
 
-      super(headers.except(*OPTIONAL_FIELDS).merge(readable.reject { |field, addresses| OPTIONAL_FIELDS.include?(field) && addresses.empty? }), &)
+      super(headers.except(*ADDRESS_FIELDS).merge(given.transform_values { Addresses.valid(it) }.compact_blank), &)
     end
   end
 end

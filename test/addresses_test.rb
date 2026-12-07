@@ -24,6 +24,11 @@ class AddressesTest < ActiveSupport::TestCase
     assert_empty valid(nil)
   end
 
+  test 'says what it could not read' do
+    assert_equal [ 'call', 'me', 'office@club' ], EquipeMail::Addresses.unreadable([ 'kelly@example.com; call me', 'office@club', nil, '' ])
+    assert_empty EquipeMail::Addresses.unreadable('Kelly <kelly@example.com>')
+  end
+
   test 'an address is given once' do
     assert_equal [ 'a@example.com' ], valid('a@example.com, a@example.com')
   end

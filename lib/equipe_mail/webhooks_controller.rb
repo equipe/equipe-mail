@@ -1,7 +1,4 @@
 module EquipeMail
-  # For the controller Resend posts to. The app says which record a mail's id belongs to:
-  #
-  #   def email_delivery(message_id) = Invoice.find_by(email_message_id: message_id)
   module WebhooksController
     extend ActiveSupport::Concern
 
@@ -13,7 +10,8 @@ module EquipeMail
 
     def create
       event = Webhook::Event.parse(request.raw_post)
-      email_delivery(event.message_id)&.record_email_status(event.status, at: event.at, detail: event.detail) if event.delivery?
+      delivery = email_delivery(event.message_id) if event.delivery?
+      delivery&.record_email_status(event.status, at: event.at, detail: event.detail)
 
       head :ok
     end

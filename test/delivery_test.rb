@@ -41,10 +41,10 @@ class DeliveryTest < ActiveSupport::TestCase
     assert_equal [ 1 ], @delivery.waits
   end
 
-  test 'fails at once when the wait is longer than ten seconds, as when the month is used up' do
+  test 'does not wait longer than ten seconds: the mail is unavailable, for the delivery job to try later' do
     answers_of_resend [ rate_limited(retry_after: 3600), { id: 'abc' } ]
 
-    assert_raises(Resend::Error::RateLimitExceededError) { @delivery.deliver!(@mail) }
+    assert_raises(EquipeMail::Unavailable) { @delivery.deliver!(@mail) }
     assert_equal 1, @sent.size
     assert_nil @delivery.waits
   end
@@ -52,7 +52,8 @@ class DeliveryTest < ActiveSupport::TestCase
   test 'fails at once when the day or the month is used up, whatever wait resend names' do
     answers_of_resend [ rate_limited(retry_after: nil, name: 'daily_quota_exceeded'), { id: 'abc' } ]
 
-    assert_raises(Resend::Error::RateLimitExceededError) { @delivery.deliver!(@mail) }
+    error = assert_raises(Resend::Error::RateLimitExceededError) { @delivery.deliver!(@mail) }
+    assert_not_kind_of EquipeMail::Unavailable, error
     assert_equal 1, @sent.size
     assert_nil @delivery.waits
   end
@@ -76,10 +77,20 @@ class DeliveryTest < ActiveSupport::TestCase
     assert_equal [ 'invoice.pdf' ], @sent.first[:attachments].pluck(:filename)
   end
 
-  test 'gives up after six refusals, so the job fails and is seen' do
+  test 'a mail changed and sent again goes out as it is now' do
+    answers_of_resend [ { id: 'abc' }, { id: 'def' } ]
+
+    @delivery.deliver!(@mail)
+    @mail.subject = 'Reminder'
+    @delivery.deliver!(@mail)
+
+    assert_equal %w[Invoice Reminder], @sent.pluck(:subject)
+  end
+
+  test 'gives up after six refusals, as unavailable' do
     answers_of_resend Array.new(6) { rate_limited(retry_after: 1) }
 
-    assert_raises(Resend::Error::RateLimitExceededError) { @delivery.deliver!(@mail) }
+    assert_raises(EquipeMail::Unavailable) { @delivery.deliver!(@mail) }
     assert_equal 6, @sent.size
     assert_equal 5, @delivery.waits.size
   end
@@ -93,12 +104,39 @@ class DeliveryTest < ActiveSupport::TestCase
   end
 
   test 'a fault of resend itself is raised as unavailable, which the delivery job tries again' do
-    [ Resend::Error::InternalServerError.new('Oops', 500), Resend::Error::ServerError.new('Bad gateway', 502) ].each do |fault|
+    [ Resend::Error::InternalServerError.new('Oops', 500), Resend::Error::ServerError.new('Bad gateway', 502), Resend::Error::InternalServerError.new('Resend API returned an unexpected response', nil) ].each do |fault|
       answers_of_resend [ fault ]
 
       error = assert_raises(EquipeMail::Unavailable) { Delivery.new({}).deliver!(@mail) }
-      assert_equal fault.code, error.code
+      assert_equal [ fault.code ], [ error.code ]
     end
+  end
+
+  test 'every attempt of a delivery job sends the same key, so resend does not send a mail it already took' do
+    answers_of_resend [ rate_limited(retry_after: 1), { id: 'abc' }, { id: 'abc' }, { id: 'def' } ]
+
+    2.times { EquipeMail::Delivery.with_idempotency_key('job-1') { @delivery.deliver!(Mail.new(@mail.to_s)) } }
+    @delivery.deliver!(Mail.new(@mail.to_s))
+
+    assert_equal [ 'job-1', 'job-1', 'job-1', nil ], @keys
+  end
+
+  test 'a key the mail was given itself is kept' do
+    answers_of_resend [ { id: 'abc' } ]
+    @mail[:options] = { idempotency_key: 'invoice-121' }
+
+    EquipeMail::Delivery.with_idempotency_key('job-1') { @delivery.deliver!(@mail) }
+
+    assert_equal [ 'invoice-121' ], @keys
+    assert_nil @sent.first[:headers]
+  end
+
+  test 'an earlier attempt that resend is still sending is unavailable, another one is a refusal' do
+    answers_of_resend [ Resend::Error::ClientError.new('In progress', 409, {}, name: 'concurrent_idempotent_requests'), Resend::Error::ClientError.new('Differs', 409, {}, name: 'invalid_idempotent_request') ]
+
+    assert_raises(EquipeMail::Unavailable) { @delivery.deliver!(@mail) }
+    error = assert_raises(Resend::Error::ClientError) { @delivery.deliver!(@mail) }
+    assert_not_kind_of EquipeMail::Unavailable, error
   end
 
   test 'action mailer knows the delivery method by name, and resend has the key' do
@@ -107,6 +145,16 @@ class DeliveryTest < ActiveSupport::TestCase
   end
 
   private
+
+    def answers_of_resend(answers)
+      sent, keys = @sent = [], @keys = []
+      stub_singleton_method(Resend::Emails, :send) do |params, options: {}|
+        sent << params
+        keys << options[:idempotency_key]
+        answer = answers.shift
+        answer.is_a?(Exception) ? raise(answer) : answer
+      end
+    end
 
     def rate_limited(retry_after:, name: 'rate_limit_exceeded')
       Resend::Error::RateLimitExceededError.new('Too many requests', 429, { 'retry-after' => retry_after&.to_s }.compact, name: name)

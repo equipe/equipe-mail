@@ -1,9 +1,7 @@
 module EquipeMail
-  # For a record with email_message_id, email_status, email_status_at and email_status_detail.
   module DeliveryStatus
     extend ActiveSupport::Concern
 
-    # A mail has an event per recipient, in no certain order: the worst of them is what needs to be seen.
     LEVELS = {
       warning: %w[delivery_delayed],
       success: %w[delivered],
@@ -15,9 +13,12 @@ module EquipeMail
       update_columns(email_message_id: message_id, email_status: nil, email_status_at: nil, email_status_detail: nil)
     end
 
-    def record_email_status(status, at: nil, detail: nil, of: email_message_id)
+    def record_email_status(status, at: nil, detail: nil)
+      heard_about = email_message_id
+      return unless worse_email_status?(status)
+
       with_lock do
-        next if of != email_message_id || email_status_rank(status) <= email_status_rank(email_status)
+        next unless heard_about == email_message_id && worse_email_status?(status)
 
         update_columns(email_status: status, email_status_at: at || Time.current, email_status_detail: detail&.truncate(255))
       end
@@ -28,6 +29,10 @@ module EquipeMail
     end
 
     private
+
+      def worse_email_status?(status)
+        email_status_rank(status) > email_status_rank(email_status)
+      end
 
       def email_status_rank(status)
         LEVELS.values.index { it.include?(status) } || -1

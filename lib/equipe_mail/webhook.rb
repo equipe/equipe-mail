@@ -4,16 +4,18 @@ require 'base64'
 
 module EquipeMail
   module Webhook
-    class MissingSecret < StandardError; end
+    class UnusableSecret < StandardError; end
     class InvalidSignature < StandardError; end
 
     HEADERS = %w[svix-id svix-timestamp svix-signature].freeze
+    REASONS = { 'bounce' => 'message', 'failed' => 'reason', 'suppressed' => 'message' }.freeze
 
     Event = Data.define(:status, :message_id, :at, :detail) do
       def self.parse(payload)
         event = JSON.parse(payload)
+        event = {} unless event.is_a?(Hash)
         data = event['data'].is_a?(Hash) ? event['data'] : {}
-        reason = data.dig('bounce', 'message') || data.dig('failed', 'reason') || data.dig('suppressed', 'message')
+        reason = REASONS.filter_map { |part, key| data[part][key] if data[part].is_a?(Hash) }.first
 
         new(
           status: event['type'].to_s.delete_prefix('email.'),
@@ -28,12 +30,12 @@ module EquipeMail
       end
     end
 
-    def self.verify!(payload, headers, secret: EquipeMail.webhook_secret)
-      raise MissingSecret, 'resend.webhook_secret is not set' if secret.blank?
+    def self.verify!(payload, headers)
+      raise UnusableSecret, 'resend.webhook_secret is not set' if EquipeMail.webhook_secret.blank?
 
-      Resend::Webhooks.verify(payload: payload, webhook_secret: secret, headers: HEADERS.to_h { [ it.underscore.to_sym, headers[it] ] })
+      Resend::Webhooks.verify(payload: payload, webhook_secret: EquipeMail.webhook_secret, headers: HEADERS.to_h { [ it.underscore.to_sym, headers[it] ] })
     rescue RuntimeError => e
-      raise MissingSecret, 'resend.webhook_secret cannot be decoded' if e.message.start_with?('Failed to decode webhook secret')
+      raise UnusableSecret, 'resend.webhook_secret cannot be decoded' if e.message.start_with?('Failed to decode webhook secret')
 
       raise InvalidSignature, e.message
     end

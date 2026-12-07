@@ -26,9 +26,17 @@ class WebhookTest < ActionDispatch::IntegrationTest
     deliver event('email.bounced', email_id: nil)
     deliver event('email.sent')
     deliver({ type: 'contact.created', data: 'x' }.to_json)
+    deliver [ 'not an event' ].to_json
 
     assert_response :ok
     assert_nil @invoice.reload.email_status
+  end
+
+  test 'a failure whose reason is not in the shape we know is marked without a reason' do
+    deliver event('email.bounced', bounce: 'gone')
+
+    assert_response :ok
+    assert_equal [ 'bounced', nil ], @invoice.reload.values_at(:email_status, :email_status_detail)
   end
 
   test 'a payload that is not signed with the secret is refused' do
@@ -52,10 +60,8 @@ class WebhookTest < ActionDispatch::IntegrationTest
 
     [ nil, 'whsec_not base64' ].each do |broken|
       EquipeMail.webhook_secret = broken
-      stub_singleton_method(EquipeMail, :credential) { |_name| broken }
 
-      assert_raises(EquipeMail::Webhook::MissingSecret) { post webhooks_path, params: payload, headers: EquipeMail::Webhook.sign(payload, secret: secret) }
-      restore_stubs
+      assert_raises(EquipeMail::Webhook::UnusableSecret) { post webhooks_path, params: payload, headers: EquipeMail::Webhook.sign(payload, secret: secret) }
     end
   ensure
     EquipeMail.webhook_secret = secret

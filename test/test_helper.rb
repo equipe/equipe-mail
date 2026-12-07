@@ -19,7 +19,7 @@ class TestApp < Rails::Application
   config.action_dispatch.show_exceptions = :none
 end
 
-EquipeMail.api_key = 're_test'
+Resend.api_key = 're_test'
 EquipeMail.webhook_secret = "whsec_#{Base64.strict_encode64('secret of the test')}"
 Rails.application.initialize!
 
@@ -75,14 +75,5 @@ class ActiveSupport::TestCase
 
   def singleton_stubs
     @singleton_stubs ||= []
-  end
-
-  def answers_of_resend(answers)
-    sent = @sent = []
-    stub_singleton_method(Resend::Emails, :send) do |params, **|
-      sent << params
-      answer = answers.shift
-      answer.is_a?(Exception) ? raise(answer) : answer
-    end
   end
 end
